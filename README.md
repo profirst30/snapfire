@@ -48,6 +48,8 @@ On an integrated AMD Radeon the depth model costs ~100 ms per inference. Each in
 
 ## Credits and licenses
 
+Snapfire is released under the MIT License, see `LICENSE`.
+
 - `src/light-injection/` is copied from TypeGPU (MIT, © Software Mansion), see `src/light-injection/LICENSE`.
 - The DepthART depth model (Apache 2.0) is downloaded at runtime from [reczkok/depthart-typegpu](https://huggingface.co/reczkok/depthart-typegpu); its notices are in `public/assets/depthart/`.
 - The flame shader is based on XorDev's work.
