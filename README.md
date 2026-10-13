@@ -13,8 +13,8 @@ A recreation of the "snap, crackle, pop" demo, built from:
 
 - [x] Step 1: light injection running locally on the webcam
 - [x] Step 2: multiple lights
-- [ ] Step 3: hand tracking
-- [ ] Step 4: one light per fingertip
+- [x] Step 3: hand tracking
+- [x] Step 4: one light per fingertip (Space toggles the fire until snap detection lands)
 - [ ] Step 5: flame shader
 - [ ] Step 6: snap detection and polish
 

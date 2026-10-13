@@ -1,5 +1,8 @@
 import { d, tgpu } from 'typegpu';
 import type { TgpuRoot } from 'typegpu';
+import { FireState } from '../fire.ts';
+import { clearOverlay, drawHands } from '../hands/overlay.ts';
+import { HandTracker } from '../hands/tracker.ts';
 import { defineControls } from '../ui/controls.ts';
 import { DepthCameraSession } from './camera-session.ts';
 import { SourceChoice, SourceChooser } from './chooser.ts';
@@ -16,10 +19,11 @@ const FACING_MODES = ['front', 'back'] as const;
 const CAMERA_FRAME_RATE = 60;
 const DEMO_IMAGE_URL = `${import.meta.env.BASE_URL}assets/depthart/demo.jpg`;
 
-const canvas = document.querySelector('canvas') as HTMLCanvasElement;
+const canvas = document.querySelector('canvas.view') as HTMLCanvasElement;
 const video = document.querySelector('video') as HTMLVideoElement;
 const status = document.querySelector('.status') as HTMLDivElement;
 const statusMessage = document.querySelector('.status-message') as HTMLParagraphElement;
+const overlay = document.querySelector('.overlay') as HTMLCanvasElement;
 const listenerController = new AbortController();
 
 let root: TgpuRoot | undefined;
@@ -41,16 +45,49 @@ const TEST_LIGHTS: LightState[] = [
   { position: [0.74, 0.42], lift: 0.12, intensity: 0.6, hand: 1 },
 ];
 let testLights = false;
+let mouseLight = false;
+let showHands = false;
+
+const hands = new HandTracker();
+const fire = new FireState();
 
 function syncLights(): void {
-  const mouseLight: LightState = {
-    position: light.lightPosition,
-    lift: light.lift,
-    intensity: 1,
-    hand: 0,
-  };
-  renderer?.update({ lights: testLights ? [mouseLight, ...TEST_LIGHTS] : [mouseLight] });
+  const lights = fire.lights();
+  if (mouseLight) {
+    lights.push({ position: light.lightPosition, lift: light.lift, intensity: 1, hand: 0 });
+  }
+  if (testLights) {
+    lights.push(...TEST_LIGHTS);
+  }
+  renderer?.update({ lights });
 }
+
+/** Fingertips become lights: track the hands on this camera frame, then refresh the lights */
+function trackHands(source: HTMLVideoElement): void {
+  const now = performance.now();
+  const tracked = hands.detect(
+    source,
+    { width: source.videoWidth, height: source.videoHeight, mirror: camera.facingMode === 'user' },
+    now,
+  );
+  fire.update(tracked, now);
+  if (showHands) {
+    drawHands(overlay, tracked);
+  }
+  syncLights();
+}
+
+// Stand-in for the snap until audio detection lands
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.code === 'Space' && !event.repeat) {
+      event.preventDefault();
+      fire.toggle();
+    }
+  },
+  { signal: listenerController.signal },
+);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -76,7 +113,12 @@ const camera = new DepthCameraSession(
       if (!activeRenderer || disposed || deviceLost) {
         return;
       }
-      light.orbitTick();
+      if (mouseLight) {
+        light.orbitTick();
+      }
+      if (frame.source instanceof HTMLVideoElement) {
+        trackHands(frame.source);
+      }
       activeRenderer.render(frame);
       clearTransientStatus();
     },
@@ -107,7 +149,9 @@ function startStaticLoop(bitmap: ImageBitmap): void {
     }
     const activeRenderer = renderer;
     if (activeRenderer) {
-      light.orbitTick();
+      if (mouseLight) {
+        light.orbitTick();
+      }
       const source = new VideoFrame(bitmap, { timestamp: performance.now() * 1000 });
       try {
         activeRenderer.render(
@@ -271,6 +315,7 @@ async function initialize(): Promise<void> {
       return;
     }
     root = nextRoot;
+    void hands.init().catch((error) => console.warn('Hand tracking unavailable:', error));
     chooser = new SourceChooser(
       nextRoot.device.features.has('shader-f16'),
       start,
@@ -336,6 +381,22 @@ export const controls = defineControls({
     step: 0.05,
     onSliderChange: (value: number) => renderer?.update({ occlusion: value }),
   },
+  'show hands': {
+    initial: false,
+    onToggleChange: (value: boolean) => {
+      showHands = value;
+      if (!value) {
+        clearOverlay(overlay);
+      }
+    },
+  },
+  'mouse light': {
+    initial: false,
+    onToggleChange: (value: boolean) => {
+      mouseLight = value;
+      syncLights();
+    },
+  },
   'test lights': {
     initial: false,
     onToggleChange: (value: boolean) => {
@@ -369,6 +430,10 @@ export function debugRenderer(): DepthRelightingRenderer | undefined {
   return renderer;
 }
 
+export function debugFire(): FireState {
+  return fire;
+}
+
 export function onCleanup(): void {
   if (disposed) {
     return;
@@ -379,6 +444,7 @@ export function onCleanup(): void {
   chooser?.destroy();
   demoImage?.close();
   camera.destroy();
+  hands.destroy();
   renderer?.destroy();
   plan?.destroy();
   root?.destroy();

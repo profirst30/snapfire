@@ -28,6 +28,12 @@ canvas {
   height: 100%;
 }
 
+.overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .spinner {
   width: 1.5rem;
   height: 1.5rem;
