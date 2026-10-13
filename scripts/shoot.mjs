@@ -3,14 +3,16 @@
 //
 //   node scripts/shoot.mjs --source=demo --out=step1 --at=6000
 //   node scripts/shoot.mjs --source=camera --camera=research/fake-camera/reference.mjpeg --at=4000,8000
+//   --setup="<js>" runs in the page after start, --probe="<js>" after the last shot
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((arg) => {
-    const [key, value = 'true'] = arg.replace(/^--/, '').split('=');
-    return [key, value];
+    const body = arg.replace(/^--/, '');
+    const split = body.indexOf('=');
+    return split < 0 ? [body, 'true'] : [body.slice(0, split), body.slice(split + 1)];
   }),
 );
 
@@ -52,6 +54,9 @@ await page.addStyleTag({ content: '.controls { display: none !important; }' });
 const sourceLabel = { demo: 'demo photo', camera: 'live camera' }[source] ?? source;
 await page.getByRole('button', { name: sourceLabel }).click();
 await page.getByRole('button', { name: 'start' }).click();
+if (args.setup) {
+  await page.evaluate(args.setup);
+}
 
 mkdirSync('shots', { recursive: true });
 const start = Date.now();

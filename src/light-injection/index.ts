@@ -7,7 +7,7 @@ import { parseDepthBundle } from './inference/bundle.ts';
 import { DepthInferencePlan } from './inference/depthart.ts';
 import { setupLightInput } from './light-input.ts';
 import { fetchModel, modelLabel, type ModelSize } from './model-store.ts';
-import { DepthRelightingRenderer, defaultRelightingSettings } from './renderer.ts';
+import { DepthRelightingRenderer, type LightState, defaultRelightingSettings } from './renderer.ts';
 import { RelightMode } from './shaders.ts';
 
 /** Ordered to match RelightMode, so a view's index is the mode it selects */
@@ -33,11 +33,24 @@ let demoImage: ImageBitmap | undefined;
 let staticLoopGeneration = 0;
 let depthDirty = true;
 
-const light = setupLightInput(
-  canvas,
-  (update) => renderer?.update(update),
-  listenerController.signal,
-);
+const light = setupLightInput(canvas, () => syncLights(), listenerController.signal);
+
+/** Extra fixed lights on a second "hand", to check that several lights add up */
+const TEST_LIGHTS: LightState[] = [
+  { position: [0.68, 0.36], lift: 0.12, intensity: 0.6, hand: 1 },
+  { position: [0.74, 0.42], lift: 0.12, intensity: 0.6, hand: 1 },
+];
+let testLights = false;
+
+function syncLights(): void {
+  const mouseLight: LightState = {
+    position: light.lightPosition,
+    lift: light.lift,
+    intensity: 1,
+    hand: 0,
+  };
+  renderer?.update({ lights: testLights ? [mouseLight, ...TEST_LIGHTS] : [mouseLight] });
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -192,7 +205,7 @@ async function attachBundle(bytes: ArrayBuffer): Promise<void> {
   renderer.attach(nextPlan);
   plan?.destroy();
   plan = nextPlan;
-  renderer.update({ lightPosition: light.lightPosition, lightZ: light.lightZ });
+  syncLights();
   renderer.resetHistory();
   depthDirty = true;
 }
@@ -323,6 +336,17 @@ export const controls = defineControls({
     step: 0.05,
     onSliderChange: (value: number) => renderer?.update({ occlusion: value }),
   },
+  'test lights': {
+    initial: false,
+    onToggleChange: (value: boolean) => {
+      testLights = value;
+      syncLights();
+    },
+  },
+  markers: {
+    initial: false,
+    onToggleChange: (value: boolean) => renderer?.update({ markers: value ? 1.5 : 0 }),
+  },
   'light color': {
     initial: d.vec3f(...defaultRelightingSettings.lightColor),
     onColorChange: (value: d.v3f) => renderer?.update({ lightColor: [value.x, value.y, value.z] }),
@@ -339,6 +363,11 @@ export const controls = defineControls({
     onSelectChange: (value: (typeof FACING_MODES)[number]) => void setFacing(value),
   },
 });
+
+/** For debugging from the console or scripts/shoot.mjs */
+export function debugRenderer(): DepthRelightingRenderer | undefined {
+  return renderer;
+}
 
 export function onCleanup(): void {
   if (disposed) {

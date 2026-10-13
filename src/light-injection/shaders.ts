@@ -45,26 +45,14 @@ const HIGHLIGHT_BLEACH = 2;
 const AMBIENT_FILL = d.vec3f(0.78, 0.86, 1);
 const DITHER_STEP = 1 / 255;
 
-const BULB_WORLD_RADIUS = 0.05;
-const BULB_CAMERA_Z = 2;
-const BULB_REFERENCE_Z = 0.42;
-const BULB_CORE = 8;
-const BULB_LIMB = 0.28;
-const BULB_EDGE = 0.75;
-const BULB_EDGE_FLOOR = 0.004;
-const BULB_EDGE_LIMIT = 0.3;
-const BULB_HALO = 1.6;
-const BULB_HALO_SPAN = 1.2;
-const BULB_VEIL = 0.12;
-const BULB_VEIL_SPAN = 4;
-const BULB_ONSET = 0.6;
-const BULB_OCCLUSION_SOFTNESS = 0.02;
-const BULB_SOURCE_SOFTNESS = 0.08;
-const BULB_SAMPLE_SPREAD = 0.6;
-const BULB_SAMPLES = RING_OFFSETS.length ** 2;
+/** Lights sit on fingertips, so each one reads the nearest depth around its spot and floats just in front of it */
+const LIGHT_PROBE_SPREAD = 0.012;
+const LIGHT_Z_CEILING = 1.65;
+const MARKER_SPAN = 0.012;
 
 const SHADOW_FAR_Z = -1.25;
-const SHADOW_STEPS = 32;
+/** Halved from the original 32: shadows are traced once per hand, not per light */
+const SHADOW_STEPS = 16;
 const SHADOW_SPAN = 0.3;
 const SHADOW_BASELINE = 0.005;
 const SHADOW_BIAS = 0.014;
@@ -81,11 +69,27 @@ export const DepthParams = d.struct({
   reset: d.u32,
 });
 
+/** Two hands, five fingertips each */
+export const MAX_LIGHTS = 10;
+/** Shadows are traced from one point per hand */
+export const MAX_CASTERS = 2;
+
+export const Light = d.struct({
+  /** Position on the displayed square, 0..1 */
+  position: d.vec2f,
+  /** How far in front of the nearest surface under it the light floats */
+  lift: d.f32,
+  intensity: d.f32,
+});
+
 export const RelightParams = d.struct({
   uvTransform: d.mat2x2f,
   lightColor: d.vec4f,
-  lightPosition: d.vec2f,
-  lightZ: d.f32,
+  lights: d.arrayOf(Light, MAX_LIGHTS),
+  casters: d.arrayOf(Light, MAX_CASTERS),
+  lightCount: d.u32,
+  casterCount: d.u32,
+  markers: d.f32,
   exposure: d.f32,
   intensity: d.f32,
   relief: d.f32,
@@ -280,7 +284,13 @@ function dither(uv: d.v2f): number {
   return std.fract(52.9829189 * std.fract(0.06711056 * point.x + 0.00583715 * point.y));
 }
 
-function shadowFactor(origin: d.v3f, lightDirection: d.v3f, reach: number, jitter: number): number {
+function shadowFactor(
+  origin: d.v3f,
+  lightDirection: d.v3f,
+  reach: number,
+  jitter: number,
+  lightZ: number,
+): number {
   'use gpu';
   const stride = reach / d.f32(SHADOW_STEPS);
   const baselineTravel = reach * (SHADOW_BASELINE / SHADOW_SPAN);
@@ -301,7 +311,7 @@ function shadowFactor(origin: d.v3f, lightDirection: d.v3f, reach: number, jitte
     const thickness = SHADOW_THICKNESS * (1 + (travel / SHADOW_SPAN) * SHADOW_THICKNESS_GROWTH);
     if (difference > bias && difference < thickness) {
       const behindLight =
-        1 - std.saturate((sampleZ - relightLayout.$.params.lightZ) / SHADOW_FRONT_FADE);
+        1 - std.saturate((sampleZ - lightZ) / SHADOW_FRONT_FADE);
       occlusion += std.saturate((difference - bias) / SHADOW_SOFTNESS) * behindLight;
     }
   }
@@ -323,61 +333,6 @@ function depthRamp(value: number): d.v3f {
   return std.mix(warm, hot, (value - 0.75) / 0.25);
 }
 
-function bulbRadius(): number {
-  'use gpu';
-  return (
-    BULB_WORLD_RADIUS *
-    ((BULB_CAMERA_Z - BULB_REFERENCE_Z) / (BULB_CAMERA_Z - relightLayout.$.params.lightZ))
-  );
-}
-
-function bulbExposure(radius: number): number {
-  'use gpu';
-  let open = d.f32(0);
-  for (const stepY of tgpu.unroll(RING_OFFSETS)) {
-    for (const stepX of tgpu.unroll(RING_OFFSETS)) {
-      const probe =
-        relightLayout.$.params.lightPosition +
-        d.vec2f(stepX, stepY) * (radius * BULB_SAMPLE_SPREAD);
-      open += std.smoothstep(
-        d.f32(0),
-        BULB_SOURCE_SOFTNESS,
-        relightLayout.$.params.lightZ - surfaceZ(depthAt(probe)),
-      );
-    }
-  }
-  return open / d.f32(BULB_SAMPLES);
-}
-
-function bulbSurface(uv: d.v2f, tint: d.v3f, depth: number): d.v4f {
-  'use gpu';
-  const radius = bulbRadius();
-  const spread = std.length(uv - relightLayout.$.params.lightPosition) / radius;
-  const limb = std.saturate(spread);
-  const dome = std.sqrt(std.max(1 - limb * limb, d.f32(0)));
-  const facing = dome * dome;
-  const front = relightLayout.$.params.lightZ + BULB_WORLD_RADIUS * dome;
-  const solid = std.smoothstep(d.f32(0), BULB_OCCLUSION_SOFTNESS, front - surfaceZ(depth));
-  const edge = std.clamp(std.fwidth(spread) * BULB_EDGE, BULB_EDGE_FLOOR, BULB_EDGE_LIMIT);
-  const coverage = (1 - std.smoothstep(1 - edge, 1 + edge, spread)) * solid;
-  const hue = std.mix(tint, d.vec3f(1), facing * facing);
-  return d.vec4f(hue * (BULB_CORE * std.mix(d.f32(BULB_LIMB), d.f32(1), facing)), coverage);
-}
-
-function bulbGlow(uv: d.v2f, tint: d.v3f): d.v3f {
-  'use gpu';
-  const radius = bulbRadius();
-  const radii = std.length(uv - relightLayout.$.params.lightPosition) / radius;
-  const halo = std.exp(0 - radii / BULB_HALO_SPAN);
-  const veil = std.exp(0 - radii / BULB_VEIL_SPAN);
-  return tint * ((halo * BULB_HALO + veil * BULB_VEIL) * bulbExposure(radius));
-}
-
-function bulbPresence(): number {
-  'use gpu';
-  return std.saturate(relightLayout.$.params.intensity / BULB_ONSET);
-}
-
 function compress(value: number): number {
   'use gpu';
   return (value * (value / (WHITE_POINT * WHITE_POINT) + 1)) / (value + 1);
@@ -391,6 +346,37 @@ function tonemap(color: d.v3f): d.v3f {
   const perChannel = (color * shoulder) / (color + d.vec3f(1));
   const bleach = std.pow(std.saturate(mapped), d.f32(HIGHLIGHT_BLEACH));
   return std.saturate(std.mix(color * (mapped / luminance), perChannel, bleach));
+}
+
+/** Height of a light: just in front of the nearest surface around its spot */
+function lightZAt(position: d.v2f, lift: number): number {
+  'use gpu';
+  let nearest = d.f32(0);
+  for (const stepY of tgpu.unroll(RING_OFFSETS)) {
+    for (const stepX of tgpu.unroll(RING_OFFSETS)) {
+      nearest = std.max(nearest, depthAt(position + d.vec2f(stepX, stepY) * LIGHT_PROBE_SPREAD));
+    }
+  }
+  return std.min(surfaceZ(nearest) + lift, d.f32(LIGHT_Z_CEILING));
+}
+
+function casterShadow(index: number, centered: d.v2f, depth: number, jitter: number): number {
+  'use gpu';
+  const caster = relightLayout.$.params.casters[index];
+  const casterZ = lightZAt(caster.position, caster.lift);
+  const shadowOrigin = d.vec3f(centered, shadowZ(depth));
+  const shadowToLight = d.vec3f(caster.position - d.vec2f(0.5), casterZ) - shadowOrigin;
+  const shadowDistance = std.max(std.length(shadowToLight), 0.0001);
+  const reach =
+    shadowDistance * (SHADOW_SPAN / std.max(std.length(shadowToLight.xy), d.f32(SHADOW_SPAN)));
+  const traced = shadowFactor(
+    shadowOrigin,
+    shadowToLight / shadowDistance,
+    reach,
+    jitter,
+    casterZ,
+  );
+  return std.mix(d.f32(1), traced, relightLayout.$.params.shadow);
 }
 
 export const relightFragment = tgpu.fragmentFn({
@@ -424,51 +410,60 @@ export const relightFragment = tgpu.fragmentFn({
   const centered = uv - d.vec2f(0.5);
   const noise = dither(uv);
   const position = d.vec3f(centered, surfaceZ(surface.w));
-  const lightPosition = d.vec3f(
-    relightLayout.$.params.lightPosition - d.vec2f(0.5),
-    relightLayout.$.params.lightZ,
-  );
-  const toLight = lightPosition - position;
-  const distance = std.max(std.length(toLight), 0.0001);
-  const lightDirection = toLight / distance;
-  const spread = distance / LIGHT_RADIUS;
-  const falloff = 1 / (1 + spread * spread);
-  const wrapped = std.saturate((std.dot(normal, lightDirection) + LIGHT_WRAP) / (1 + LIGHT_WRAP));
-  const lambert = wrapped * wrapped;
 
-  let shadow = d.f32(1);
+  // One shadow trace per hand; each light borrows the shadow of the hand it is closest to
+  let shadowA = d.f32(1);
+  let shadowB = d.f32(1);
   if (relightLayout.$.params.shadow > 0) {
-    const shadowOrigin = d.vec3f(centered, shadowZ(surface.w));
-    const shadowToLight = lightPosition - shadowOrigin;
-    const shadowDistance = std.max(std.length(shadowToLight), 0.0001);
-    const reach =
-      shadowDistance * (SHADOW_SPAN / std.max(std.length(shadowToLight.xy), d.f32(SHADOW_SPAN)));
-    const traced = shadowFactor(shadowOrigin, shadowToLight / shadowDistance, reach, noise);
-    shadow = std.mix(d.f32(1), traced, relightLayout.$.params.shadow);
+    if (relightLayout.$.params.casterCount > 0) {
+      shadowA = casterShadow(0, centered, surface.w, noise);
+    }
+    if (relightLayout.$.params.casterCount > 1) {
+      shadowB = casterShadow(1, centered, surface.w, noise);
+    }
   }
-  const occlusion = std.mix(d.f32(1), surface.z, relightLayout.$.params.occlusion);
 
+  const halfwayView = d.vec3f(0, 0, 1);
+  let diffuse = d.f32(0);
+  let highlight = d.f32(0);
+  let markers = d.f32(0);
+  for (let index = d.u32(0); index < relightLayout.$.params.lightCount; index++) {
+    const light = relightLayout.$.params.lights[index];
+    const lightPosition = d.vec3f(light.position - d.vec2f(0.5), lightZAt(light.position, light.lift));
+    const toLight = lightPosition - position;
+    const distance = std.max(std.length(toLight), 0.0001);
+    const lightDirection = toLight / distance;
+    const spread = distance / LIGHT_RADIUS;
+    const falloff = 1 / (1 + spread * spread);
+    const wrapped = std.saturate((std.dot(normal, lightDirection) + LIGHT_WRAP) / (1 + LIGHT_WRAP));
+
+    let shadow = d.f32(shadowA);
+    if (relightLayout.$.params.casterCount > 1) {
+      const toA = std.length(light.position - relightLayout.$.params.casters[0].position);
+      const toB = std.length(light.position - relightLayout.$.params.casters[1].position);
+      if (toB < toA) {
+        shadow = shadowB;
+      }
+    }
+
+    const halfDirection = std.normalize(lightDirection + halfwayView);
+    const lobe = std.pow(std.saturate(std.dot(normal, halfDirection)), d.f32(SPECULAR_POWER));
+    const grazing = std.pow(1 - std.saturate(normal.z), d.f32(5));
+    const energy = falloff * shadow * light.intensity;
+    diffuse += wrapped * wrapped * energy;
+    highlight += lobe * (SPECULAR_F0 + (1 - SPECULAR_F0) * grazing) * energy;
+    markers += std.exp(0 - std.length(uv - light.position) / MARKER_SPAN) * light.intensity;
+  }
+
+  const occlusion = std.mix(d.f32(1), surface.z, relightLayout.$.params.occlusion);
   const albedo = std.pow(cameraColor, d.vec3f(GAMMA));
   const tint = d.vec3f(relightLayout.$.params.lightColor.rgb);
-  const halfDirection = std.normalize(lightDirection + d.vec3f(0, 0, 1));
-  const lobe = std.pow(std.saturate(std.dot(normal, halfDirection)), d.f32(SPECULAR_POWER));
-  const grazing = std.pow(1 - std.saturate(normal.z), d.f32(5));
-  const highlight = lobe * (SPECULAR_F0 + (1 - SPECULAR_F0) * grazing);
+  const strength = relightLayout.$.params.intensity;
 
   let lit = albedo * AMBIENT_FILL * (relightLayout.$.params.exposure * occlusion);
-  lit += albedo * tint * (lambert * falloff * shadow * relightLayout.$.params.intensity);
-  lit +=
-    tint *
-    (highlight *
-      falloff *
-      shadow *
-      occlusion *
-      relightLayout.$.params.specular *
-      relightLayout.$.params.intensity);
-  const presence = bulbPresence();
-  const bulb = bulbSurface(uv, tint, surface.w);
-  lit = std.mix(lit, bulb.xyz * presence, bulb.w * presence);
-  lit += bulbGlow(uv, tint) * presence;
+  lit += albedo * tint * (diffuse * strength);
+  lit += tint * (highlight * occlusion * relightLayout.$.params.specular * strength);
+  lit += tint * (markers * relightLayout.$.params.markers);
   const display = std.pow(tonemap(lit), d.vec3f(1 / GAMMA));
   return d.vec4f(display + (noise - 0.5) * DITHER_STEP, 1);
 });

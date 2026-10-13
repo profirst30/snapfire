@@ -17,9 +17,10 @@ import type { DepthInferencePlan } from './inference/depthart.ts';
 import {
   DEPTH_WORKGROUP_SIZE,
   DepthParams,
+  MAX_CASTERS,
+  MAX_LIGHTS,
   RelightMode,
   RelightParams,
-  SURFACE_FAR_Z,
   SURFACE_WORKGROUP_SIZE,
   depthPrepareKernel,
   depthPrepareLayout,
@@ -35,9 +36,41 @@ import {
 const MAX_CANVAS_SIDE = 1024;
 const MAX_PIXEL_RATIO = 2;
 
-const LIGHT_Z_CLEARANCE = 0.04;
-export const LIGHT_Z_MIN = SURFACE_FAR_Z + LIGHT_Z_CLEARANCE;
-export const LIGHT_Z_MAX = 1.65;
+
+export interface LightState {
+  /** Position on the displayed square, 0..1 */
+  readonly position: readonly [number, number];
+  /** How far in front of the nearest surface the light floats */
+  readonly lift: number;
+  readonly intensity: number;
+  /** Lights of one hand share a single shadow trace */
+  readonly hand: number;
+}
+
+const NO_LIGHT = { position: d.vec2f(0), lift: 0, intensity: 0 };
+
+/** One shadow source per hand: the intensity-weighted centre of its lights */
+function castersOf(lights: readonly LightState[]) {
+  const casters = [];
+  for (let hand = 0; hand < MAX_CASTERS; hand++) {
+    let weight = 0;
+    let x = 0;
+    let y = 0;
+    let lift = 0;
+    for (const light of lights) {
+      if (light.hand === hand && light.intensity > 0) {
+        weight += light.intensity;
+        x += light.position[0] * light.intensity;
+        y += light.position[1] * light.intensity;
+        lift += light.lift * light.intensity;
+      }
+    }
+    if (weight > 0) {
+      casters.push({ position: d.vec2f(x / weight, y / weight), lift: lift / weight, intensity: weight });
+    }
+  }
+  return casters;
+}
 
 type SurfaceTexture = TgpuTexture<{
   size: readonly [number, number];
@@ -58,8 +91,8 @@ interface RelightAttachment {
 }
 
 interface RelightingState {
-  readonly lightPosition: readonly [number, number];
-  readonly lightZ: number;
+  readonly lights: readonly LightState[];
+  readonly markers: number;
   readonly mirror: boolean;
   readonly lightColor: readonly [number, number, number];
   readonly exposure: number;
@@ -74,8 +107,8 @@ interface RelightingState {
 type RelightingSettings = Partial<RelightingState>;
 
 export const defaultRelightingSettings: RelightingState = {
-  lightPosition: [0.34, 0.34],
-  lightZ: 0.42,
+  lights: [],
+  markers: 0,
   mirror: true,
   lightColor: [1, 0.72, 0.46],
   exposure: 0.5,
@@ -207,9 +240,19 @@ export class DepthRelightingRenderer {
     this.#settings = {
       ...this.#settings,
       ...settings,
-      lightPosition: [...(settings.lightPosition ?? this.#settings.lightPosition)],
+      lights: [...(settings.lights ?? this.#settings.lights)].slice(0, MAX_LIGHTS),
       lightColor: [...(settings.lightColor ?? this.#settings.lightColor)],
     };
+  }
+
+  /** Current settings, for debugging */
+  get settings(): RelightingState {
+    return this.#settings;
+  }
+
+  /** Reads the uniform block back from the GPU, for debugging */
+  readParams() {
+    return this.#relightParams.read();
   }
 
   resetHistory(): void {
@@ -290,11 +333,21 @@ export class DepthRelightingRenderer {
   }
 
   #writeRelightParams(): void {
+    const lights = this.#settings.lights;
+    const casters = castersOf(lights);
     this.#relightParams.write({
       uvTransform: this.#uvTransform,
       lightColor: d.vec4f(...this.#settings.lightColor, 1),
-      lightPosition: d.vec2f(...this.#settings.lightPosition),
-      lightZ: this.#settings.lightZ,
+      lights: Array.from({ length: MAX_LIGHTS }, (_, index) => {
+        const light = lights[index];
+        return light
+          ? { position: d.vec2f(...light.position), lift: light.lift, intensity: light.intensity }
+          : NO_LIGHT;
+      }),
+      casters: Array.from({ length: MAX_CASTERS }, (_, index) => casters[index] ?? NO_LIGHT),
+      lightCount: lights.length,
+      casterCount: casters.length,
+      markers: this.#settings.markers,
       exposure: this.#settings.exposure,
       intensity: this.#settings.intensity,
       relief: this.#settings.relief,

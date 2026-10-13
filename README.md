@@ -12,7 +12,7 @@ A recreation of the "snap, crackle, pop" demo, built from:
 ## Status
 
 - [x] Step 1: light injection running locally on the webcam
-- [ ] Step 2: multiple lights
+- [x] Step 2: multiple lights
 - [ ] Step 3: hand tracking
 - [ ] Step 4: one light per fingertip
 - [ ] Step 5: flame shader

@@ -1,4 +1,8 @@
-import { LIGHT_Z_MAX, LIGHT_Z_MIN, defaultRelightingSettings } from './renderer.ts';
+/** Mouse light used for debugging: position on the square and lift in front of the surface */
+const DEFAULT_POSITION: [number, number] = [0.34, 0.34];
+const DEFAULT_LIFT = 0.12;
+const LIFT_MIN = 0.02;
+const LIFT_MAX = 0.6;
 
 const ORBIT_SPEED = 0.00024;
 const ORBIT_RADIUS = 0.26;
@@ -23,12 +27,12 @@ type Gesture =
 
 interface LightUpdate {
   lightPosition?: [number, number];
-  lightZ?: number;
+  lift?: number;
 }
 
 interface LightInput {
   readonly lightPosition: [number, number];
-  readonly lightZ: number;
+  readonly lift: number;
   /** Advances the idle orbit; call once per rendered frame */
   orbitTick(): void;
 }
@@ -46,8 +50,8 @@ export function setupLightInput(
   const pointers = new Map<number, { x: number; y: number }>();
   let gesture: Gesture = { kind: 'none' };
   let control: LightControl = LightControl.ORBIT;
-  let lightPosition: [number, number] = [...defaultRelightingSettings.lightPosition];
-  let lightZ = defaultRelightingSettings.lightZ;
+  let lightPosition: [number, number] = [...DEFAULT_POSITION];
+  let lift = DEFAULT_LIFT;
 
   function placeLight(x: number, y: number): void {
     lightPosition = [clamp(x, 0, 1), clamp(y, 0, 1)];
@@ -55,8 +59,8 @@ export function setupLightInput(
   }
 
   function pushLight(amount: number): void {
-    lightZ = clamp(lightZ + amount, LIGHT_Z_MIN, LIGHT_Z_MAX);
-    onChange({ lightZ });
+    lift = clamp(lift + amount, LIFT_MIN, LIFT_MAX);
+    onChange({ lift });
   }
 
   function pinLight(pinned: boolean): void {
@@ -199,8 +203,8 @@ export function setupLightInput(
     get lightPosition() {
       return lightPosition;
     },
-    get lightZ() {
-      return lightZ;
+    get lift() {
+      return lift;
     },
     orbitTick() {
       if (control !== LightControl.ORBIT) {
