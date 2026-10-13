@@ -3,6 +3,7 @@ import type { TgpuRoot } from 'typegpu';
 import { FireState } from '../fire.ts';
 import { clearOverlay, drawHands } from '../hands/overlay.ts';
 import { HandTracker } from '../hands/tracker.ts';
+import { SnapDetector } from '../snap.ts';
 import { defineControls } from '../ui/controls.ts';
 import { DepthCameraSession } from './camera-session.ts';
 import { SourceChoice, SourceChooser } from './chooser.ts';
@@ -54,6 +55,7 @@ let frameIndex = 0;
 
 const hands = new HandTracker();
 const fire = new FireState();
+const snaps = new SnapDetector(() => fire.toggle(performance.now()));
 
 function syncLights(): void {
   const lights = fire.lights();
@@ -81,13 +83,13 @@ function trackHands(source: HTMLVideoElement): void {
   syncLights();
 }
 
-// Stand-in for the snap until audio detection lands
+// Same as a snap, for testing without a microphone
 window.addEventListener(
   'keydown',
   (event) => {
     if (event.code === 'Space' && !event.repeat) {
       event.preventDefault();
-      fire.toggle();
+      fire.toggle(performance.now());
     }
   },
   { signal: listenerController.signal },
@@ -223,6 +225,9 @@ async function loadDemoImage(): Promise<ImageBitmap> {
 async function startSource(source: SourceChoice, uploadedImage?: ImageBitmap): Promise<void> {
   if (source === SourceChoice.CAMERA) {
     setStatus('busy', 'Waiting for the camera…');
+    void snaps
+      .start()
+      .catch((error) => console.warn('Snap detection unavailable, use Space instead:', error));
     renderer?.update({ mirror: camera.facingMode === 'user' });
     await camera.start();
     renderer?.resetHistory();
@@ -395,6 +400,15 @@ export const controls = defineControls({
     step: 0.05,
     onSliderChange: (value: number) => renderer?.update({ occlusion: value }),
   },
+  'snap sensitivity': {
+    initial: snaps.sensitivity,
+    min: 0,
+    max: 1,
+    step: 0.05,
+    onSliderChange: (value: number) => {
+      snaps.sensitivity = value;
+    },
+  },
   'depth slices': {
     initial: defaultRelightingSettings.depthSlices,
     min: 1,
@@ -473,6 +487,10 @@ export function debugSetHandInterval(value: number): void {
   handInterval = value;
 }
 
+export function debugSnaps(): SnapDetector {
+  return snaps;
+}
+
 export function debugFire(): FireState {
   return fire;
 }
@@ -488,6 +506,7 @@ export function onCleanup(): void {
   demoImage?.close();
   camera.destroy();
   hands.destroy();
+  snaps.stop();
   renderer?.destroy();
   plan?.destroy();
   root?.destroy();

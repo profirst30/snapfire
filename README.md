@@ -14,9 +14,9 @@ A recreation of the "snap, crackle, pop" demo, built from:
 - [x] Step 1: light injection running locally on the webcam
 - [x] Step 2: multiple lights
 - [x] Step 3: hand tracking
-- [x] Step 4: one light per fingertip (Space toggles the fire until snap detection lands)
+- [x] Step 4: one light per fingertip
 - [x] Step 5: flame shader
-- [ ] Step 6: snap detection and polish
+- [x] Step 6: snap detection, ignition flash, flicker
 
 ## Run it
 
@@ -27,7 +27,9 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173, pick **live camera**, then **start**. The depth model (13 MB) downloads on first run.
+Open http://localhost:5173, pick **live camera**, then **start**, and allow the camera and microphone. The depth model (13 MB) downloads on first run.
+
+Raise a hand and snap your fingers: every extended fingertip catches fire. Snap again to put the fire out. **Space** does the same as a snap. The panel on the right tunes the light, the snap sensitivity and performance (`depth slices`, `hand interval`); `show hands` draws the tracked skeletons.
 
 ## Checking renders without a webcam
 
@@ -35,8 +37,14 @@ Open http://localhost:5173, pick **live camera**, then **start**. The depth mode
 
 ```sh
 node scripts/shoot.mjs --source=demo --out=demo --at=8000
-node scripts/shoot.mjs --source=camera --camera=path/to/clip.mjpeg --at=4000,8000
+node scripts/shoot.mjs --source=camera --camera=path/to/clip.mjpeg --audio=path/to/sound.wav --at=4000,8000
 ```
+
+`scripts/bench-hands.mjs` times hand tracking alone; `scripts/probe-audio.mjs` checks what the fake microphone delivers.
+
+## Performance
+
+On an integrated AMD Radeon the depth model costs ~100 ms per inference. Each inference is spread over 6 frames while lighting uses the last finished depth, and hands are tracked every other frame with fingertips extrapolated in between: about 26-30 fps. A discrete GPU can lower both settings.
 
 ## Credits and licenses
 

@@ -13,6 +13,11 @@ const FLAME_LIFT = 0.08;
 const FLAME_SCALE = 0.75;
 /** Hands are tracked on some frames only; flames coast on their last velocity for at most this long */
 const MAX_PREDICTION_MS = 80;
+/** Ignition flares up before settling, like a match */
+const FLASH_BOOST = 0.5;
+const FLASH_MS = 150;
+/** How much each flame's light wavers */
+const FLICKER = 0.18;
 
 export interface Flame {
   readonly key: string;
@@ -41,6 +46,8 @@ interface FlameTrack {
 export class FireState {
   #lit = false;
   #ignition = 0;
+  #flashStart = -Infinity;
+  #now = 0;
   #lastTime: number | undefined;
   readonly #tracks = new Map<string, FlameTrack>();
 
@@ -48,8 +55,17 @@ export class FireState {
     return this.#lit;
   }
 
-  toggle(): void {
+  /** @param time milliseconds */
+  toggle(time: number): void {
     this.#lit = !this.#lit;
+    if (this.#lit) {
+      this.#flashStart = time;
+    }
+  }
+
+  /** 1 normally, up to 1 + FLASH_BOOST right after ignition */
+  #flash(): number {
+    return 1 + FLASH_BOOST * Math.max(0, 1 - (this.#now - this.#flashStart) / FLASH_MS);
   }
 
   /** Takes a fresh detection. @param time milliseconds */
@@ -85,6 +101,7 @@ export class FireState {
   tick(time: number): void {
     const elapsed = this.#lastTime === undefined ? 0 : Math.max(0, time - this.#lastTime);
     this.#lastTime = time;
+    this.#now = time;
 
     for (const [key, track] of this.#tracks) {
       const ahead = Math.min(time - track.detectedAt, MAX_PREDICTION_MS);
@@ -112,21 +129,33 @@ export class FireState {
   }
 
   flameStates(): FlameState[] {
+    const flash = this.#flash();
     return this.flames.map((flame) => ({
       position: flame.position,
-      size: flame.handSize * FLAME_SCALE,
-      strength: flame.strength,
+      size: flame.handSize * FLAME_SCALE * (0.85 + 0.15 * flash),
+      strength: flame.strength * flash,
     }));
   }
 
   lights(): LightState[] {
-    return this.flames.map((flame) => ({
+    const flash = this.#flash();
+    const seconds = this.#now / 1000;
+    return this.flames.map((flame, index) => ({
       position: flame.position,
       lift: FLAME_LIFT,
-      intensity: FLAME_INTENSITY * flame.strength,
+      intensity: FLAME_INTENSITY * flame.strength * flash * (1 - FLICKER + FLICKER * flicker(seconds, index)),
       hand: flame.hand,
     }));
   }
+}
+
+/** Irregular 0..1 wobble: three sines at unrelated rates */
+function flicker(seconds: number, seed: number): number {
+  const wave =
+    Math.sin(seconds * 13.1 + seed * 1.7) * 0.5 +
+    Math.sin(seconds * 23.7 + seed * 4.1) * 0.3 +
+    Math.sin(seconds * 7.3 + seed * 2.9) * 0.2;
+  return 0.5 + 0.5 * wave;
 }
 
 function approach(value: number, target: number, step: number): number {
