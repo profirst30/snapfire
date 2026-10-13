@@ -1,0 +1,24 @@
+{
+  "name": "snapfire",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Snap your fingers, light flames on your fingertips: real-time webcam VFX with depth-aware lighting, in the browser.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "typegpu": "^0.12.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@webgpu/types": "^0.1.74",
+    "playwright-core": "^1.64.0",
+    "typescript": "npm:tsover@^6.0.2",
+    "unplugin-typegpu": "^0.12.5",
+    "vite": "^8.3.4"
+  }
+}

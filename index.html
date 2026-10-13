@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Snapfire</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="stage">
+      <canvas></canvas>
+      <video autoplay muted playsinline></video>
+
+      <div class="status">
+        <div class="spinner"></div>
+        <p class="status-message">Preparing WebGPU…</p>
+      </div>
+
+      <div class="chooser" hidden>
+        <div class="chooser-panel">
+          <p class="chooser-heading">Source</p>
+          <div class="chooser-row source-row"></div>
+          <p class="chooser-heading">Model</p>
+          <div class="chooser-row model-row"></div>
+          <button class="start-button" type="button">start</button>
+          <p class="chooser-error" hidden></p>
+          <div class="chooser-footer">
+            <label class="cache-toggle"><input type="checkbox" /> cache downloads</label>
+            <button class="clear-cache" type="button" disabled>clear downloads</button>
+          </div>
+        </div>
+      </div>
+      <input class="photo-input" type="file" accept="image/*" hidden />
+    </main>
+
+    <aside class="controls"></aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
