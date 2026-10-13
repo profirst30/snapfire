@@ -1,4 +1,5 @@
 import { d, std, tgpu } from 'typegpu';
+import { Flame, flameEmission } from '../flame/flame.ts';
 
 export const DEPTH_WORKGROUP_SIZE = 64;
 export const SURFACE_WORKGROUP_SIZE = 8;
@@ -10,6 +11,8 @@ export const RelightMode = {
   CAMERA: 1,
   DEPTH: 2,
   NORMALS: 3,
+  /** Flames alone on black, for tuning their look */
+  FLAMES: 4,
 } as const;
 
 const RANGE_BLEND = 0.12;
@@ -87,8 +90,12 @@ export const RelightParams = d.struct({
   lightColor: d.vec4f,
   lights: d.arrayOf(Light, MAX_LIGHTS),
   casters: d.arrayOf(Light, MAX_CASTERS),
+  flames: d.arrayOf(Flame, MAX_LIGHTS),
   lightCount: d.u32,
   casterCount: d.u32,
+  flameCount: d.u32,
+  time: d.f32,
+  flameGain: d.f32,
   markers: d.f32,
   exposure: d.f32,
   intensity: d.f32,
@@ -379,6 +386,19 @@ function casterShadow(index: number, centered: d.v2f, depth: number, jitter: num
   return std.mix(d.f32(1), traced, relightLayout.$.params.shadow);
 }
 
+/** Sum of every flame's light at uv, linear HDR */
+function flamesAt(uv: d.v2f): d.v3f {
+  'use gpu';
+  let emission = d.vec3f(0);
+  for (let index = d.u32(0); index < relightLayout.$.params.flameCount; index++) {
+    const flame = relightLayout.$.params.flames[index];
+    emission +=
+      flameEmission(uv, flame.size, flame.position, d.f32(index) * 1.73, relightLayout.$.params.time) *
+      flame.strength;
+  }
+  return emission * relightLayout.$.params.flameGain;
+}
+
 export const relightFragment = tgpu.fragmentFn({
   in: { uv: d.vec2f },
   out: d.vec4f,
@@ -393,6 +413,9 @@ export const relightFragment = tgpu.fragmentFn({
   );
   if (relightLayout.$.params.mode === RelightMode.CAMERA) {
     return d.vec4f(cameraColor, 1);
+  }
+  if (relightLayout.$.params.mode === RelightMode.FLAMES) {
+    return d.vec4f(std.pow(tonemap(flamesAt(uv)), d.vec3f(1 / GAMMA)), 1);
   }
 
   const surface = std.textureSampleLevel(relightLayout.$.surface, relightLayout.$.sampler, uv, 0);
@@ -464,6 +487,7 @@ export const relightFragment = tgpu.fragmentFn({
   lit += albedo * tint * (diffuse * strength);
   lit += tint * (highlight * occlusion * relightLayout.$.params.specular * strength);
   lit += tint * (markers * relightLayout.$.params.markers);
+  lit += flamesAt(uv);
   const display = std.pow(tonemap(lit), d.vec3f(1 / GAMMA));
   return d.vec4f(display + (noise - 0.5) * DITHER_STEP, 1);
 });

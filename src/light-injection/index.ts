@@ -14,7 +14,7 @@ import { DepthRelightingRenderer, type LightState, defaultRelightingSettings } f
 import { RelightMode } from './shaders.ts';
 
 /** Ordered to match RelightMode, so a view's index is the mode it selects */
-const VIEW_MODES = ['relit', 'camera', 'depth', 'normals'] as const;
+const VIEW_MODES = ['relit', 'camera', 'depth', 'normals', 'flames'] as const;
 const FACING_MODES = ['front', 'back'] as const;
 const CAMERA_FRAME_RATE = 60;
 const DEMO_IMAGE_URL = `${import.meta.env.BASE_URL}assets/depthart/demo.jpg`;
@@ -47,6 +47,10 @@ const TEST_LIGHTS: LightState[] = [
 let testLights = false;
 let mouseLight = false;
 let showHands = false;
+let trackingHands = true;
+/** Track hands on one camera frame out of this many; the hand model competes with depth for the GPU */
+let handInterval = 2;
+let frameIndex = 0;
 
 const hands = new HandTracker();
 const fire = new FireState();
@@ -59,7 +63,7 @@ function syncLights(): void {
   if (testLights) {
     lights.push(...TEST_LIGHTS);
   }
-  renderer?.update({ lights });
+  renderer?.update({ lights, flames: fire.flameStates() });
 }
 
 /** Fingertips become lights: track the hands on this camera frame, then refresh the lights */
@@ -116,10 +120,20 @@ const camera = new DepthCameraSession(
       if (mouseLight) {
         light.orbitTick();
       }
-      if (frame.source instanceof HTMLVideoElement) {
+      const t0 = performance.now();
+      frameIndex += 1;
+      if (trackingHands && frameIndex % handInterval === 0 && frame.source instanceof HTMLVideoElement) {
         trackHands(frame.source);
+      } else {
+        fire.tick(performance.now());
+        syncLights();
       }
+      const t1 = performance.now();
       activeRenderer.render(frame);
+      const t2 = performance.now();
+      timings.hands = timings.hands * 0.9 + (t1 - t0) * 0.1;
+      timings.render = timings.render * 0.9 + (t2 - t1) * 0.1;
+      timings.frames += 1;
       clearTransientStatus();
     },
     onError: (error) => {
@@ -381,6 +395,28 @@ export const controls = defineControls({
     step: 0.05,
     onSliderChange: (value: number) => renderer?.update({ occlusion: value }),
   },
+  'depth slices': {
+    initial: defaultRelightingSettings.depthSlices,
+    min: 1,
+    max: 12,
+    step: 1,
+    onSliderChange: (value: number) => renderer?.update({ depthSlices: value }),
+  },
+  'hand interval': {
+    initial: 2,
+    min: 1,
+    max: 4,
+    step: 1,
+    onSliderChange: (value: number) => {
+      handInterval = value;
+    },
+  },
+  'track hands': {
+    initial: true,
+    onToggleChange: (value: boolean) => {
+      trackingHands = value;
+    },
+  },
   'show hands': {
     initial: false,
     onToggleChange: (value: boolean) => {
@@ -428,6 +464,13 @@ export const controls = defineControls({
 /** For debugging from the console or scripts/shoot.mjs */
 export function debugRenderer(): DepthRelightingRenderer | undefined {
   return renderer;
+}
+
+/** Rolling CPU-side costs in ms, for profiling */
+export const timings = { hands: 0, render: 0, frames: 0 };
+
+export function debugSetHandInterval(value: number): void {
+  handInterval = value;
 }
 
 export function debugFire(): FireState {

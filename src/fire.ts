@@ -1,5 +1,5 @@
 import type { TrackedHand } from './hands/tracker.ts';
-import type { LightState } from './light-injection/renderer.ts';
+import type { FlameState, LightState } from './light-injection/renderer.ts';
 
 /** Time for one flame to appear or vanish */
 const FINGER_FADE_MS = 150;
@@ -9,6 +9,10 @@ const IGNITION_FADE_MS = 200;
 const FLAME_INTENSITY = 0.7;
 /** How far in front of the fingertip the light floats */
 const FLAME_LIFT = 0.08;
+/** Flame unit relative to the hand (wrist to middle knuckle): the flame stands about 2 hands tall */
+const FLAME_SCALE = 0.75;
+/** Hands are tracked on some frames only; flames coast on their last velocity for at most this long */
+const MAX_PREDICTION_MS = 80;
 
 export interface Flame {
   readonly key: string;
@@ -22,6 +26,11 @@ export interface Flame {
 
 interface FlameTrack {
   hand: number;
+  /** Where the fingertip was at the last detection, and how fast it moved, per ms */
+  detected: readonly [number, number];
+  velocity: readonly [number, number];
+  detectedAt: number;
+  /** Predicted position for the current frame */
   position: readonly [number, number];
   handSize: number;
   fade: number;
@@ -43,27 +52,46 @@ export class FireState {
     this.#lit = !this.#lit;
   }
 
-  /** @param time milliseconds */
+  /** Takes a fresh detection. @param time milliseconds */
   update(hands: readonly TrackedHand[], time: number): void {
-    const elapsed = this.#lastTime === undefined ? 0 : time - this.#lastTime;
-    this.#lastTime = time;
-
     for (const track of this.#tracks.values()) {
       track.target = 0;
     }
     hands.forEach((hand, handIndex) => {
       for (const tip of hand.fingertips) {
         const key = `${hand.id}:${tip.finger}`;
-        const track = this.#tracks.get(key) ?? { hand: handIndex, position: tip.position, handSize: hand.size, fade: 0, target: 0 };
-        track.hand = handIndex;
-        track.position = tip.position;
-        track.handSize = hand.size;
-        track.target = tip.extended ? 1 : 0;
-        this.#tracks.set(key, track);
+        const previous = this.#tracks.get(key);
+        const since = previous ? time - previous.detectedAt : 0;
+        const velocity: [number, number] =
+          previous && since > 0
+            ? [(tip.position[0] - previous.detected[0]) / since, (tip.position[1] - previous.detected[1]) / since]
+            : [0, 0];
+        this.#tracks.set(key, {
+          hand: handIndex,
+          detected: tip.position,
+          velocity,
+          detectedAt: time,
+          position: tip.position,
+          handSize: hand.size,
+          fade: previous?.fade ?? 0,
+          target: tip.extended ? 1 : 0,
+        });
       }
     });
+    this.tick(time);
+  }
+
+  /** Advances fades and predicted positions; call every rendered frame. @param time milliseconds */
+  tick(time: number): void {
+    const elapsed = this.#lastTime === undefined ? 0 : Math.max(0, time - this.#lastTime);
+    this.#lastTime = time;
 
     for (const [key, track] of this.#tracks) {
+      const ahead = Math.min(time - track.detectedAt, MAX_PREDICTION_MS);
+      track.position = [
+        track.detected[0] + track.velocity[0] * ahead,
+        track.detected[1] + track.velocity[1] * ahead,
+      ];
       track.fade = approach(track.fade, track.target, elapsed / FINGER_FADE_MS);
       if (track.fade <= 0 && track.target === 0) {
         this.#tracks.delete(key);
@@ -81,6 +109,14 @@ export class FireState {
       }
     }
     return flames;
+  }
+
+  flameStates(): FlameState[] {
+    return this.flames.map((flame) => ({
+      position: flame.position,
+      size: flame.handSize * FLAME_SCALE,
+      strength: flame.strength,
+    }));
   }
 
   lights(): LightState[] {

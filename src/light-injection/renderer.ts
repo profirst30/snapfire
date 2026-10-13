@@ -47,7 +47,17 @@ export interface LightState {
   readonly hand: number;
 }
 
+export interface FlameState {
+  /** Base of the flame on the displayed square, 0..1 */
+  readonly position: readonly [number, number];
+  /** One flame unit in square units; the flame is about 2.6 units tall */
+  readonly size: number;
+  readonly strength: number;
+}
+
 const NO_LIGHT = { position: d.vec2f(0), lift: 0, intensity: 0 };
+const NO_FLAME = { position: d.vec2f(0), size: 1, strength: 0 };
+const START_TIME = performance.now();
 
 /** One shadow source per hand: the intensity-weighted centre of its lights */
 function castersOf(lights: readonly LightState[]) {
@@ -92,6 +102,10 @@ interface RelightAttachment {
 
 interface RelightingState {
   readonly lights: readonly LightState[];
+  readonly flames: readonly FlameState[];
+  readonly flameGain: number;
+  /** Frames one depth inference is spread over */
+  readonly depthSlices: number;
   readonly markers: number;
   readonly mirror: boolean;
   readonly lightColor: readonly [number, number, number];
@@ -108,6 +122,9 @@ type RelightingSettings = Partial<RelightingState>;
 
 export const defaultRelightingSettings: RelightingState = {
   lights: [],
+  flames: [],
+  flameGain: 1,
+  depthSlices: 6,
   markers: 0,
   mirror: true,
   lightColor: [1, 0.58, 0.28],
@@ -140,6 +157,7 @@ export class DepthRelightingRenderer {
   #uvTransform = d.mat2x2f.identity();
   #swapAxes = false;
   #firstFrame = true;
+  #inferenceCursor = 0;
   #settings: RelightingState = defaultRelightingSettings;
 
   constructor(root: TgpuRoot, canvas: HTMLCanvasElement) {
@@ -222,6 +240,7 @@ export class DepthRelightingRenderer {
     this.#rangeEstimator.attach(disparity, this.#frameRange, pixelCount);
     this.#depthParams.write({ outputSize: d.vec2u(width, height), reset: 1 });
     this.#firstFrame = true;
+    this.#inferenceCursor = 0;
   }
 
   detach(): void {
@@ -241,6 +260,7 @@ export class DepthRelightingRenderer {
       ...this.#settings,
       ...settings,
       lights: [...(settings.lights ?? this.#settings.lights)].slice(0, MAX_LIGHTS),
+      flames: [...(settings.flames ?? this.#settings.flames)].slice(0, MAX_LIGHTS),
       lightColor: [...(settings.lightColor ?? this.#settings.lightColor)],
     };
   }
@@ -257,6 +277,7 @@ export class DepthRelightingRenderer {
 
   resetHistory(): void {
     this.#firstFrame = true;
+    this.#inferenceCursor = 0;
   }
 
   render(frame: DepthCameraFrame, options?: { skipDepth?: boolean }): void {
@@ -266,12 +287,19 @@ export class DepthRelightingRenderer {
       throw new Error('No depth inference plan is attached to the relighting renderer.');
     }
     const updateDepth = !options?.skipDepth || this.#firstFrame;
+    // The depth model is the heaviest GPU work; spreading one inference over several
+    // frames keeps each frame short, at the price of depth lagging by that many frames
+    const dispatchCount = plan.dispatchCount;
+    const slices = this.#firstFrame ? 1 : Math.max(1, Math.round(this.#settings.depthSlices));
+    const sliceStart = this.#firstFrame ? 0 : this.#inferenceCursor;
+    const sliceEnd = Math.min(dispatchCount, sliceStart + Math.ceil(dispatchCount / slices));
+    const finishesDepth = updateDepth && sliceEnd >= dispatchCount;
 
     this.#syncCanvasSize();
     this.#uvTransform = frame.uvTransform;
     this.#swapAxes = frame.swapAxes;
     this.#writeRelightParams();
-    if (updateDepth) {
+    if (finishesDepth) {
       this.#depthParams.patch({ reset: this.#firstFrame ? 1 : 0 });
     }
 
@@ -279,11 +307,18 @@ export class DepthRelightingRenderer {
     const externalFrame = this.#root.device.importExternalTexture({ source: frame.source });
     if (updateDepth) {
       const pass = encoder.beginComputePass();
-      plan.encodeFrame(pass, externalFrame, {
-        uvTransform: frame.uvTransform,
-        mirrorX: this.#settings.mirror,
-        swapAxes: frame.swapAxes,
-      });
+      plan.encodeSlice(
+        pass,
+        externalFrame,
+        { uvTransform: frame.uvTransform, mirrorX: this.#settings.mirror, swapAxes: frame.swapAxes },
+        sliceStart,
+        sliceEnd,
+      );
+      this.#inferenceCursor = finishesDepth ? 0 : sliceEnd;
+      pass.end();
+    }
+    if (finishesDepth) {
+      const pass = encoder.beginComputePass();
       this.#rangeEstimator.encode(pass);
       this.#stabilizePipeline.with(pass).with(this.#rangeBindGroup).dispatchWorkgroups(1);
       this.#depthPipeline
@@ -335,6 +370,7 @@ export class DepthRelightingRenderer {
   #writeRelightParams(): void {
     const lights = this.#settings.lights;
     const casters = castersOf(lights);
+    const flames = this.#settings.flames;
     this.#relightParams.write({
       uvTransform: this.#uvTransform,
       lightColor: d.vec4f(...this.#settings.lightColor, 1),
@@ -345,8 +381,17 @@ export class DepthRelightingRenderer {
           : NO_LIGHT;
       }),
       casters: Array.from({ length: MAX_CASTERS }, (_, index) => casters[index] ?? NO_LIGHT),
+      flames: Array.from({ length: MAX_LIGHTS }, (_, index) => {
+        const flame = flames[index];
+        return flame
+          ? { position: d.vec2f(...flame.position), size: flame.size, strength: flame.strength }
+          : NO_FLAME;
+      }),
       lightCount: lights.length,
       casterCount: casters.length,
+      flameCount: flames.length,
+      time: (performance.now() - START_TIME) / 1000,
+      flameGain: this.#settings.flameGain,
       markers: this.#settings.markers,
       exposure: this.#settings.exposure,
       intensity: this.#settings.intensity,

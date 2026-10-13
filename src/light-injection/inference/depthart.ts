@@ -57,8 +57,29 @@ export class DepthInferencePlan {
   }
 
   encodeFrame(pass: TgpuComputePass, frame: GPUExternalTexture, options: DepthFrameOptions): void {
-    this.#preprocessor.encode(pass, frame, options);
-    for (const dispatch of this.#dispatches) {
+    this.encodeSlice(pass, frame, options, 0, this.#dispatches.length);
+  }
+
+  get dispatchCount(): number {
+    return this.#dispatches.length;
+  }
+
+  /**
+   * Encodes dispatches [start, end) of one inference. Tensors live in buffers between
+   * submissions, so an inference can be spread over several frames; the camera frame
+   * is only read by the first slice.
+   */
+  encodeSlice(
+    pass: TgpuComputePass,
+    frame: GPUExternalTexture,
+    options: DepthFrameOptions,
+    start: number,
+    end: number,
+  ): void {
+    if (start === 0) {
+      this.#preprocessor.encode(pass, frame, options);
+    }
+    for (const dispatch of this.#dispatches.slice(start, end)) {
       recordDispatch(pass, dispatch);
     }
   }
