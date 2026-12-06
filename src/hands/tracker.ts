@@ -26,6 +26,8 @@ const FINGER_JOINTS: Record<Finger, { tip: number; joint: number; knuckle: numbe
 const EXTENDED_RATIO = 1.12;
 /** The thumb is extended when its tip clears the pinky knuckle by this much more than its own knuckle does */
 const THUMB_RATIO = 1.25;
+/** Once extended, a finger must fold this much below the threshold to count as folded, so flames don't flicker */
+const HYSTERESIS = 0.08;
 
 export interface Fingertip {
   readonly finger: Finger;
@@ -55,6 +57,8 @@ export class HandTracker {
   #landmarker: HandLandmarker | undefined;
   #lastTimestamp = -1;
   readonly #filters = new Map<string, OneEuroFilter[]>();
+  /** Keyed by hand id and finger */
+  readonly #extended = new Set<string>();
 
   async init(): Promise<void> {
     const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
@@ -96,6 +100,11 @@ export class HandTracker {
         this.#filters.delete(id);
       }
     }
+    for (const key of this.#extended) {
+      if (!seen.has(key.slice(0, key.lastIndexOf(':')))) {
+        this.#extended.delete(key);
+      }
+    }
     return hands;
   }
 
@@ -125,10 +134,17 @@ export class HandTracker {
     const wrist = at(WRIST);
     const fingertips = FINGERS.map((finger): Fingertip => {
       const { tip, joint, knuckle } = FINGER_JOINTS[finger];
+      const key = `${id}:${finger}`;
+      const margin = this.#extended.has(key) ? -HYSTERESIS : 0;
       const extended =
         finger === 'thumb'
-          ? distance(at(tip), at(PINKY_MCP)) > distance(at(knuckle), at(PINKY_MCP)) * THUMB_RATIO
-          : distance(at(tip), wrist) > distance(at(joint), wrist) * EXTENDED_RATIO;
+          ? distance(at(tip), at(PINKY_MCP)) > distance(at(knuckle), at(PINKY_MCP)) * (THUMB_RATIO + margin)
+          : distance(at(tip), wrist) > distance(at(joint), wrist) * (EXTENDED_RATIO + margin);
+      if (extended) {
+        this.#extended.add(key);
+      } else {
+        this.#extended.delete(key);
+      }
       return { finger, position: at(tip), extended };
     });
 

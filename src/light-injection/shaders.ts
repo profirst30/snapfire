@@ -70,6 +70,8 @@ const SHADOW_FRONT_FADE = 0.2;
 export const DepthParams = d.struct({
   outputSize: d.vec2u,
   reset: d.u32,
+  /** 0..1, how far the shown surface has moved from the older depth to the newer one */
+  blend: d.f32,
 });
 
 /** Two hands, five fingertips each */
@@ -124,6 +126,13 @@ export const depthPrepareLayout = tgpu.bindGroupLayout({
 export const surfaceLayout = tgpu.bindGroupLayout({
   params: { uniform: DepthParams },
   depth: { storage: d.arrayOf(d.f32), access: 'readonly' },
+  surface: { storageTexture: d.textureStorage2d('rgba16float', 'write-only') },
+});
+
+export const surfaceBlendLayout = tgpu.bindGroupLayout({
+  params: { uniform: DepthParams },
+  older: { texture: d.texture2d() },
+  newer: { texture: d.texture2d() },
   surface: { storageTexture: d.textureStorage2d('rgba16float', 'write-only') },
 });
 
@@ -250,6 +259,25 @@ export const surfaceKernel = tgpu.computeFn({
     surfaceLayout.$.surface,
     d.vec2u(gid.xy),
     d.vec4f(gradient, 1 - std.saturate(occlusion / d.f32(OCCLUSION_TAPS)), center),
+  );
+});
+
+/** Depth arrives every few frames; easing between the last two keeps shadows from jumping */
+export const surfaceBlendKernel = tgpu.computeFn({
+  in: { gid: d.builtin.globalInvocationId },
+  workgroupSize: [SURFACE_WORKGROUP_SIZE, SURFACE_WORKGROUP_SIZE],
+})(({ gid }) => {
+  'use gpu';
+  const size = surfaceBlendLayout.$.params.outputSize;
+  if (gid.x >= size.x || gid.y >= size.y) {
+    return;
+  }
+  const older = std.textureLoad(surfaceBlendLayout.$.older, d.vec2i(gid.xy), 0);
+  const newer = std.textureLoad(surfaceBlendLayout.$.newer, d.vec2i(gid.xy), 0);
+  std.textureStore(
+    surfaceBlendLayout.$.surface,
+    d.vec2u(gid.xy),
+    std.mix(older, newer, surfaceBlendLayout.$.params.blend),
   );
 });
 

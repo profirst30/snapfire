@@ -29,6 +29,8 @@ import {
   relightFrameLayout,
   relightLayout,
   stabilizeRangeKernel,
+  surfaceBlendKernel,
+  surfaceBlendLayout,
   surfaceKernel,
   surfaceLayout,
 } from './shaders.ts';
@@ -94,9 +96,14 @@ interface RelightAttachment {
   readonly fieldWorkgroups: readonly [number, number];
   readonly disparity: TgpuBuffer<d.WgslArray<d.Vec4f>> & StorageFlag;
   readonly history: TgpuBuffer<d.WgslArray<d.F32>> & StorageFlag;
+  /** The last two finished depths; the shown surface eases from one to the other */
+  readonly keyframes: readonly [SurfaceTexture, SurfaceTexture];
   readonly surface: SurfaceTexture;
   readonly depthBindGroup: TgpuBindGroup<typeof depthPrepareLayout.entries>;
-  readonly surfaceBindGroup: TgpuBindGroup<typeof surfaceLayout.entries>;
+  /** Writes keyframe i */
+  readonly surfaceBindGroups: readonly TgpuBindGroup<typeof surfaceLayout.entries>[];
+  /** Eases into keyframe i from the other one */
+  readonly blendBindGroups: readonly TgpuBindGroup<typeof surfaceBlendLayout.entries>[];
   readonly relightBindGroup: TgpuBindGroup<typeof relightLayout.entries>;
 }
 
@@ -151,6 +158,7 @@ export class DepthRelightingRenderer {
   readonly #stabilizePipeline: TgpuComputePipeline;
   readonly #depthPipeline: TgpuComputePipeline;
   readonly #surfacePipeline: TgpuComputePipeline;
+  readonly #blendPipeline: TgpuComputePipeline;
   readonly #relightPipeline: TgpuRenderPipeline<d.Vec4f>;
   #plan: DepthInferencePlan | undefined;
   #attachment: RelightAttachment | undefined;
@@ -158,6 +166,8 @@ export class DepthRelightingRenderer {
   #swapAxes = false;
   #firstFrame = true;
   #inferenceCursor = 0;
+  #newestKeyframe = 0;
+  #framesSinceDepth = 0;
   #settings: RelightingState = defaultRelightingSettings;
 
   constructor(root: TgpuRoot, canvas: HTMLCanvasElement) {
@@ -168,7 +178,7 @@ export class DepthRelightingRenderer {
     this.#frameRange = root.createBuffer(d.vec2f, d.vec2f(0, 1)).$usage('storage');
     this.#stableRange = root.createBuffer(d.vec2f, d.vec2f(0, 1)).$usage('storage');
     this.#depthParams = root
-      .createBuffer(DepthParams, { outputSize: d.vec2u(1), reset: 1 })
+      .createBuffer(DepthParams, { outputSize: d.vec2u(1), reset: 1, blend: 1 })
       .$usage('uniform');
     this.#relightParams = root.createBuffer(RelightParams).$usage('uniform');
     this.#sampler = root.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -180,6 +190,7 @@ export class DepthRelightingRenderer {
     this.#stabilizePipeline = root.createComputePipeline({ compute: stabilizeRangeKernel });
     this.#depthPipeline = root.createComputePipeline({ compute: depthPrepareKernel });
     this.#surfacePipeline = root.createComputePipeline({ compute: surfaceKernel });
+    this.#blendPipeline = root.createComputePipeline({ compute: surfaceBlendKernel });
     this.#relightPipeline = root.createRenderPipeline({
       vertex: common.fullScreenTriangle,
       fragment: relightFragment,
@@ -194,6 +205,7 @@ export class DepthRelightingRenderer {
       this.#stabilizePipeline.initAsync(),
       this.#depthPipeline.initAsync(),
       this.#surfacePipeline.initAsync(),
+      this.#blendPipeline.initAsync(),
       this.#relightPipeline.initAsync(),
     ]);
   }
@@ -206,9 +218,12 @@ export class DepthRelightingRenderer {
       .createBuffer(d.arrayOf(d.vec4f, pixelCount), plan.outputBuffer)
       .$usage('storage');
     const history = this.#root.createBuffer(d.arrayOf(d.f32, pixelCount)).$usage('storage');
-    const surface: SurfaceTexture = this.#root
-      .createTexture({ size: [width, height], format: 'rgba16float' })
-      .$usage('storage', 'sampled');
+    const createSurface = (): SurfaceTexture =>
+      this.#root.createTexture({ size: [width, height], format: 'rgba16float' }).$usage('storage', 'sampled');
+    const keyframes = [createSurface(), createSurface()] as const;
+    const surface = createSurface();
+    const writeView = (texture: SurfaceTexture) =>
+      texture.createView(d.textureStorage2d('rgba16float', 'write-only'));
 
     this.#plan = plan;
     this.#attachment = {
@@ -219,6 +234,7 @@ export class DepthRelightingRenderer {
       ],
       disparity,
       history,
+      keyframes,
       surface,
       depthBindGroup: this.#root.createBindGroup(depthPrepareLayout, {
         params: this.#depthParams,
@@ -226,11 +242,21 @@ export class DepthRelightingRenderer {
         stableRange: this.#stableRange,
         history,
       }),
-      surfaceBindGroup: this.#root.createBindGroup(surfaceLayout, {
-        params: this.#depthParams,
-        depth: history,
-        surface: surface.createView(d.textureStorage2d('rgba16float', 'write-only')),
-      }),
+      surfaceBindGroups: keyframes.map((keyframe) =>
+        this.#root.createBindGroup(surfaceLayout, {
+          params: this.#depthParams,
+          depth: history,
+          surface: writeView(keyframe),
+        }),
+      ),
+      blendBindGroups: keyframes.map((newer, index) =>
+        this.#root.createBindGroup(surfaceBlendLayout, {
+          params: this.#depthParams,
+          older: keyframes[1 - index]!.createView(),
+          newer: newer.createView(),
+          surface: writeView(surface),
+        }),
+      ),
       relightBindGroup: this.#root.createBindGroup(relightLayout, {
         params: this.#relightParams,
         surface: surface.createView(),
@@ -238,7 +264,7 @@ export class DepthRelightingRenderer {
       }),
     };
     this.#rangeEstimator.attach(disparity, this.#frameRange, pixelCount);
-    this.#depthParams.write({ outputSize: d.vec2u(width, height), reset: 1 });
+    this.#depthParams.write({ outputSize: d.vec2u(width, height), reset: 1, blend: 1 });
     this.#firstFrame = true;
     this.#inferenceCursor = 0;
   }
@@ -249,6 +275,7 @@ export class DepthRelightingRenderer {
     if (attachment) {
       attachment.disparity.destroy();
       attachment.history.destroy();
+      attachment.keyframes.forEach((keyframe) => keyframe.destroy());
       attachment.surface.destroy();
     }
     this.#attachment = undefined;
@@ -300,8 +327,13 @@ export class DepthRelightingRenderer {
     this.#swapAxes = frame.swapAxes;
     this.#writeRelightParams();
     if (finishesDepth) {
-      this.#depthParams.patch({ reset: this.#firstFrame ? 1 : 0 });
+      this.#newestKeyframe = 1 - this.#newestKeyframe;
+      this.#framesSinceDepth = 0;
     }
+    // Reach the new depth just as the next one is due; the first one shows at once
+    const blend = this.#firstFrame ? 1 : Math.min(1, (this.#framesSinceDepth + 1) / slices);
+    this.#framesSinceDepth += 1;
+    this.#depthParams.patch(finishesDepth ? { reset: this.#firstFrame ? 1 : 0, blend } : { blend });
 
     const encoder = this.#root['~unstable'].createCommandEncoder();
     const externalFrame = this.#root.device.importExternalTexture({ source: frame.source });
@@ -328,7 +360,16 @@ export class DepthRelightingRenderer {
       const [fieldX, fieldY] = attachment.fieldWorkgroups;
       this.#surfacePipeline
         .with(pass)
-        .with(attachment.surfaceBindGroup)
+        .with(attachment.surfaceBindGroups[this.#newestKeyframe]!)
+        .dispatchWorkgroups(fieldX, fieldY);
+      pass.end();
+    }
+    {
+      const [fieldX, fieldY] = attachment.fieldWorkgroups;
+      const pass = encoder.beginComputePass();
+      this.#blendPipeline
+        .with(pass)
+        .with(attachment.blendBindGroups[this.#newestKeyframe]!)
         .dispatchWorkgroups(fieldX, fieldY);
       pass.end();
     }

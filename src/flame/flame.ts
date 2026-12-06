@@ -80,6 +80,6 @@ export function flameEmission(uv: d.v2f, size: number, base: d.v2f, seed: number
   }
 
   // Hotter low and inside, cooler at the tongues
-  const heat = (filaments * 0.8 + fill * 0.4) * (1.25 - height * 0.8);
+  const heat = (filaments * 0.5 + fill * 0.9) * (1.25 - height * 0.8);
   return BODY_COLOR * heat + core + glow;
 }

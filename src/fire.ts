@@ -9,8 +9,8 @@ const IGNITION_FADE_MS = 200;
 const FLAME_INTENSITY = 0.7;
 /** How far in front of the fingertip the light floats */
 const FLAME_LIFT = 0.08;
-/** Flame unit relative to the hand (wrist to middle knuckle): the flame stands about 2 hands tall */
-const FLAME_SCALE = 0.75;
+/** Flame unit relative to the hand (wrist to middle knuckle): the flame stands about 1.3 hands tall */
+const FLAME_SCALE = 0.5;
 /** Hands are tracked on some frames only; flames coast on their last velocity for at most this long */
 const MAX_PREDICTION_MS = 80;
 /** Ignition flares up before settling, like a match */
